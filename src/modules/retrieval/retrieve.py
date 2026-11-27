@@ -26,6 +26,7 @@ CORPUS_PATH = ROOT / "data" / "processed" / "guideline_sections.jsonl"
 CACHE_DIR = ROOT / ".cache" / "retrieval"
 MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
 BACKEND = os.getenv("EMBEDDING_BACKEND", "sentence-transformers")
+FASTEMBED_BATCH_SIZE = 4
 
 RETRIEVABLE_KINDS = ("criteria", "algorithm")
 EXCLUDED_SECTION_WORDS = ("case",)
@@ -81,7 +82,7 @@ def embedder():
 
 def embed(texts: list[str]) -> np.ndarray:
     if BACKEND == "fastembed":
-        vectors = np.asarray(list(embedder().embed(texts, batch_size=32)), dtype="float32")
+        vectors = np.asarray(list(embedder().embed(texts, batch_size=FASTEMBED_BATCH_SIZE)), dtype="float32")
         return vectors / np.linalg.norm(vectors, axis=1, keepdims=True)
     vectors = embedder().encode(texts, batch_size=32, normalize_embeddings=True, show_progress_bar=False)
     return np.asarray(vectors, dtype="float32")

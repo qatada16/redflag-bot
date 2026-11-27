@@ -5,7 +5,7 @@ services:
     plan: free
     buildCommand: >-
       pip install -r requirements.txt &&
-      python -c "from fastembed import TextEmbedding; TextEmbedding('sentence-transformers/all-MiniLM-L6-v2')"
+      python -c "from src.modules.retrieval.retrieve import default_index; default_index()"
     startCommand: python run.py
     healthCheckPath: /whatsapp/health
     envVars:
