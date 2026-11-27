@@ -1,0 +1,37 @@
+services:
+  - type: web
+    name: redflag-bot
+    runtime: python
+    plan: free
+    buildCommand: >-
+      pip install -r requirements.txt &&
+      python -c "from fastembed import TextEmbedding; TextEmbedding('sentence-transformers/all-MiniLM-L6-v2')"
+    startCommand: python run.py
+    healthCheckPath: /whatsapp/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: HOST
+        value: 0.0.0.0
+      - key: EMBEDDING_BACKEND
+        value: fastembed
+      - key: FASTEMBED_CACHE_PATH
+        value: /opt/render/project/src/.cache/fastembed
+      - key: WHATSAPP_PROVIDER
+        value: twilio
+      - key: TWILIO_WHATSAPP_NUMBER
+        value: whatsapp:+14155238886
+      - key: WHATSAPP_KEYWORD
+        value: redflag
+      - key: FOLLOWUP_WINDOW_MIN
+        value: "15"
+      - key: GEMINI_MODEL
+        value: gemini-2.5-flash
+      - key: ACTION_PLAN_MODEL
+        value: gemini-3.5-flash-lite
+      - key: GOOGLE_API_KEY
+        sync: false
+      - key: TWILIO_ACCOUNT_SID
+        sync: false
+      - key: TWILIO_AUTH_TOKEN
+        sync: false

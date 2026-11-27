@@ -1,0 +1,5 @@
+.env
+.cache/
+case_records/
+__pycache__/
+*.log

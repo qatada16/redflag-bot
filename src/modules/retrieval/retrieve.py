@@ -1,0 +1,158 @@
+"""Guideline retrieval for the RAG step.
+
+Chunks from data/processed/guideline_sections.jsonl (notebook 07) are embedded with
+all-MiniLM-L6-v2 and searched with a FAISS inner-product index cached in .cache/retrieval.
+Only triage criteria and the ESI algorithm are searched: worked patient stories look like a
+patient's message but carry no criteria, so they crowd out the useful sections.
+The resource-counting rule (algorithm note C) is always returned, because it is what separates
+ESI 3, 4 and 5 and a low-acuity message rarely resembles it.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+
+import numpy as np
+
+from src.guidelines import Chunk
+
+ROOT = Path(__file__).resolve().parents[3]
+CORPUS_PATH = ROOT / "data" / "processed" / "guideline_sections.jsonl"
+CACHE_DIR = ROOT / ".cache" / "retrieval"
+MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
+BACKEND = os.getenv("EMBEDDING_BACKEND", "sentence-transformers")
+
+RETRIEVABLE_KINDS = ("criteria", "algorithm")
+EXCLUDED_SECTION_WORDS = ("case",)
+ALWAYS_INCLUDED = "esi_algorithm-004-1"
+AGE_GROUPS = {
+    "adult": ("all", "adult"),
+    "child": ("all", "child"),
+    "all": ("all", "adult", "child"),
+}
+SUMMARY_MARKER = "Details gathered:"
+
+
+@dataclass(frozen=True)
+class Index:
+    chunks: tuple[Chunk, ...]
+    faiss_index: object
+
+
+def is_retrievable(chunk: Chunk, kinds: tuple[str, ...]) -> bool:
+    section = chunk.section.lower()
+    return chunk.kind in kinds and not any(word in section for word in EXCLUDED_SECTION_WORDS)
+
+
+def read_corpus(path: Path = CORPUS_PATH) -> list[Chunk]:
+    if not path.exists():
+        raise FileNotFoundError(f"{path} is missing. Run notebooks/07_guideline_corpus.ipynb first.")
+    with path.open(encoding="utf-8") as file:
+        return [Chunk(**json.loads(line)) for line in file]
+
+
+def load_chunks(path: Path = CORPUS_PATH, kinds: tuple[str, ...] = RETRIEVABLE_KINDS) -> list[Chunk]:
+    return [chunk for chunk in read_corpus(path) if is_retrievable(chunk, kinds)]
+
+
+def heading(chunk: Chunk) -> str:
+    return ". ".join(part for part in (chunk.chapter, chunk.section, chunk.subsection) if part)
+
+
+def passage(chunk: Chunk) -> str:
+    return f"{heading(chunk)}. {chunk.text}"
+
+
+@lru_cache(maxsize=1)
+def embedder():
+    if BACKEND == "fastembed":
+        from fastembed import TextEmbedding
+
+        return TextEmbedding(MODEL_NAME)
+    from sentence_transformers import SentenceTransformer
+
+    return SentenceTransformer(MODEL_NAME, device="cpu")
+
+
+def embed(texts: list[str]) -> np.ndarray:
+    if BACKEND == "fastembed":
+        vectors = np.asarray(list(embedder().embed(texts, batch_size=32)), dtype="float32")
+        return vectors / np.linalg.norm(vectors, axis=1, keepdims=True)
+    vectors = embedder().encode(texts, batch_size=32, normalize_embeddings=True, show_progress_bar=False)
+    return np.asarray(vectors, dtype="float32")
+
+
+def cache_path(texts: list[str]) -> Path:
+    digest = hashlib.sha256(f"{MODEL_NAME}|{BACKEND}".encode())
+    for text in texts:
+        digest.update(text.encode("utf-8"))
+    return CACHE_DIR / f"{digest.hexdigest()[:16]}.npy"
+
+
+def build_index(chunks: list[Chunk], use_cache: bool = True) -> Index:
+    import faiss
+
+    texts = [passage(chunk) for chunk in chunks]
+    cached = cache_path(texts)
+    if use_cache and cached.exists():
+        vectors = np.load(cached)
+    else:
+        vectors = embed(texts)
+        if use_cache:
+            CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            np.save(cached, vectors)
+
+    faiss_index = faiss.IndexFlatIP(vectors.shape[1])
+    faiss_index.add(vectors)
+    return Index(tuple(chunks), faiss_index)
+
+
+@lru_cache(maxsize=1)
+def default_index() -> Index:
+    return build_index(load_chunks())
+
+
+def query_text(query: str) -> str:
+    """Put the interview summary first, so it survives MiniLM's 256-token limit."""
+    if SUMMARY_MARKER in query:
+        before, _, summary = query.partition(SUMMARY_MARKER)
+        return f"{summary.strip()}\n{before.strip()}"
+    return query.strip()
+
+
+def pin(hits: list[tuple[Chunk, float]], index: Index, k: int) -> list[tuple[Chunk, float]]:
+    if any(chunk.id == ALWAYS_INCLUDED for chunk, _ in hits):
+        return hits
+    pinned = next((chunk for chunk in index.chunks if chunk.id == ALWAYS_INCLUDED), None)
+    if pinned is None or k < 2:
+        return hits
+    return hits[:k - 1] + [(pinned, 0.0)]
+
+
+def search(query: str, k: int = 5, age_group: str = "adult", index: Index | None = None,
+           pinned: bool = True) -> list[tuple[Chunk, float]]:
+    """Top-k chunks for the query with their cosine similarity, best first."""
+    index = index or default_index()
+    allowed = AGE_GROUPS.get(age_group, AGE_GROUPS["all"])
+    scores, rows = index.faiss_index.search(embed([query_text(query)]), index.faiss_index.ntotal)
+
+    hits = []
+    for score, row in zip(scores[0], rows[0]):
+        chunk = index.chunks[row]
+        if chunk.age_group in allowed:
+            hits.append((chunk, float(score)))
+        if len(hits) == k:
+            break
+    return pin(hits, index, k) if pinned else hits
+
+
+def retrieve(query: str, k: int = 5, age_group: str = "adult") -> list[Chunk]:
+    """Return the k guideline chunks most relevant to `query`."""
+    if not query or not query.strip():
+        return []
+    return [chunk for chunk, _ in search(query, k, age_group)]
