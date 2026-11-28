@@ -3,16 +3,19 @@ import time
 import datetime
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 from typing import Annotated, List, TypedDict, Dict, Union, Literal
 from langgraph.graph import StateGraph, END
 import google.genai as genai
 from src.config.settings import Config
+from src.modules.red_flag_detection import llm_errors
 from src.data.data import RED_FLAG_CONDITIONS, IITT_CRITERIA
 
 GEMINI_API_KEY = Config.API_KEY
 GEMINI_MODEL = Config.GEMINI_MODEL
+logger = logging.getLogger(__name__)
 
 # Every successful LLM reply is cached on disk by prompt, so reruns cost no quota.
 # Set LLM_CACHE=0 to turn it off. The folder is gitignored.
@@ -20,6 +23,8 @@ LLM_CACHE_DIR = Path(os.getenv("LLM_CACHE_DIR", ".cache/llm"))
 LLM_CACHE_ON = os.getenv("LLM_CACHE", "1") != "0"
 
 _client = None
+_retired_models: set[str] = set()   # models that answered 404 since the server started
+RETRY_WAIT_SECONDS = 2
 
 
 def _get_client():
@@ -30,42 +35,65 @@ def _get_client():
     return _client
 
 
-def _cache_path(prompt: str) -> Path:
-    key = hashlib.sha256(f"{GEMINI_MODEL}\n{prompt}".encode("utf-8")).hexdigest()
+def models_to_try() -> list[str]:
+    """GEMINI_MODEL first, then GEMINI_FALLBACK_MODELS, skipping models Google has retired."""
+    ordered = dict.fromkeys([GEMINI_MODEL, *Config.GEMINI_FALLBACK_MODELS])
+    return [model for model in ordered if model not in _retired_models]
+
+
+def _cache_path(prompt: str, model: str = GEMINI_MODEL) -> Path:
+    key = hashlib.sha256(f"{model}\n{prompt}".encode("utf-8")).hexdigest()
     return LLM_CACHE_DIR / f"{key}.txt"
 
 
+def _ask_model(model: str, prompt: str) -> str:
+    text = _get_client().models.generate_content(model=model, contents=prompt).text.strip()
+    if LLM_CACHE_ON:
+        cached = _cache_path(prompt, model)
+        cached.parent.mkdir(parents=True, exist_ok=True)
+        cached.write_text(text, encoding="utf-8")
+    return text
+
+
 # --- LLM CALL ---
-def call_llm(prompt: str, max_retries: int = 3) -> str:
-    """Calls Gemini with retry logic. Returns a string starting with "ERROR:" on failure."""
-    print(f"DEBUG: Calling LLM (Length: {len(prompt)})")
+def call_llm(prompt: str, max_retries: int = 2) -> str:
+    """Ask Gemini, moving down the model list when a model is retired, rate-limited or overloaded.
+
+    Returns the reply text, or "ERROR: <cause>: <detail>" (see llm_errors) when every model failed.
+    A wrong key stops at once: no other model would accept it either.
+    """
     if not GEMINI_API_KEY:
-        print("ERROR: GOOGLE_API_KEY is not set.")
-        return "ERROR: Missing API Key"
+        logger.error("GOOGLE_API_KEY is not set")
+        return llm_errors.error_reply(llm_errors.BAD_KEY, "GOOGLE_API_KEY is not set")
 
-    cached = _cache_path(prompt)
-    if LLM_CACHE_ON and cached.exists():
-        print("DEBUG: LLM cache hit")
-        return cached.read_text(encoding="utf-8")
+    causes, last_error = [], None
+    models = models_to_try()
+    for model in models:
+        cached = _cache_path(prompt, model)
+        if LLM_CACHE_ON and cached.exists():
+            return cached.read_text(encoding="utf-8")
+        for attempt in range(max_retries):
+            try:
+                return _ask_model(model, prompt)
+            except Exception as error:
+                cause, last_error = llm_errors.classify(error), error
+                logger.warning(f"Gemini {model} failed ({cause}), attempt {attempt + 1}: {error}")
+                if cause == llm_errors.BAD_KEY:
+                    return llm_errors.error_reply(cause, error)
+                if cause == llm_errors.MODEL_GONE:
+                    _retired_models.add(model)
+                # Only a lost connection or the last model is worth waiting for: otherwise a busy or
+                # rate-limited model just hands over to the next one
+                retry = cause == llm_errors.NO_CONNECTION or (model == models[-1] and cause in (
+                    llm_errors.BUSY, llm_errors.UNKNOWN))
+                if not retry or attempt == max_retries - 1:
+                    break
+                time.sleep(RETRY_WAIT_SECONDS)
+        causes.append(cause)
 
-    for attempt in range(max_retries):
-        try:
-            response = _get_client().models.generate_content(
-                model=GEMINI_MODEL,
-                contents=prompt,
-            )
-            print("DEBUG: LLM Response received")
-            text = response.text.strip()
-            if LLM_CACHE_ON:
-                cached.parent.mkdir(parents=True, exist_ok=True)
-                cached.write_text(text, encoding="utf-8")
-            return text
-        except Exception as e:
-            print(f"[LLM ERROR] Attempt {attempt + 1}/{max_retries}: {e}")
-            if attempt == max_retries - 1:
-                return "ERROR: LLM unavailable"
-            time.sleep(2 * (attempt + 1))  # back off, so a rate limit has time to clear
-    return "ERROR: LLM unavailable"
+    cause = llm_errors.most_useful(causes) if causes else llm_errors.MODEL_GONE
+    logger.error(f"Every Gemini model failed, reporting {cause}")
+    return llm_errors.error_reply(cause, last_error or "no model left to try")
 
 # --- STATE DEFINITION ---
 class RedFlagState(TypedDict):

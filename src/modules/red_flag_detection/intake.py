@@ -32,10 +32,11 @@ import io
 import json
 import re
 
-from src.modules.red_flag_detection import agent, red_flag_rules, safety
+from src.modules.red_flag_detection import agent, llm_errors, red_flag_rules, safety
 from src.modules.red_flag_detection.case_facts import CaseFacts
 from src.modules.red_flag_detection.core import (RED_FLAG_CONDITIONS, assess_iitt_triage,
                                                  calculate_match_score, call_llm)
+from src.modules.red_flag_detection.llm_errors import LLMUnavailable
 
 MAX_TARGETED_QUESTIONS = 6
 DEFAULT_AGE = agent.DEFAULT_AGE
@@ -220,6 +221,14 @@ def _record(state: dict, question: str, text: str) -> dict:
 
 # --- targeted questions (the hackathon's knowledge base) -----------------------------------------
 
+def checked(reply: str) -> str:
+    """The LLM reply, or LLMUnavailable if Gemini could not be reached (quota, key, outage...)."""
+    cause = llm_errors.cause_of(reply)
+    if cause:
+        raise LLMUnavailable(cause)
+    return reply
+
+
 def extract_symptoms(state: dict) -> list[str]:
     prompt = (
         "You are a medical assistant listing the symptoms in a patient's message.\n\n"
@@ -229,7 +238,7 @@ def extract_symptoms(state: dict) -> list[str]:
         "anything the patient did not say. Use short medical phrases in English.\n"
         'Return only a JSON array of strings, for example ["chest pain", "sweating"].'
     )
-    reply = call_llm(prompt)
+    reply = checked(call_llm(prompt))
     try:
         data = json.loads(reply.replace("```json", "").replace("```", "").strip())
         if isinstance(data, list) and data:
@@ -269,7 +278,9 @@ def question_prompt(state: dict, conditions: list[dict]) -> str:
         "danger signs first, then when it started and how fast it came on, how severe it is (0-10), "
         "and other symptoms that matter.\n"
         "Rules: one thing per question (never join two things with 'and' or 'or', so that a 'yes' "
-        "is clear); yes/no or a short answer; under 20 words; plain words a patient understands; no "
+        "is clear); phrase every yes/no question so that YES means the symptom or danger sign is "
+        "present (ask 'Is your neck stiff?', never 'Can you touch your chin to your chest?' or 'Are "
+        "you able to walk?'); yes/no or a short answer; under 20 words; plain words a patient understands; no "
         "medical terms; no diagnosis or advice; never ask about something the complaint or the "
         "known details already answer (for example when it started, if the patient said so); do not "
         "ask the age, sex, risk factors or vital signs again; write in the language of the complaint.\n"
@@ -301,7 +312,18 @@ ALREADY_ASKED = re.compile(r"how old|your age|male or female|\bgender\b|blood pr
                            r"oxygen (?:level|saturation)|\bspo2\b|what is your temperature|pregnan", re.I)
 
 
-def clean_questions(questions: list[str]) -> list[str]:
+# "Can you touch your chin to your chest?": a "no" would mean the symptom IS present, which confuses the
+# record and the safety rules (they ignore "no" answers). The knowledge-base questions are all "Do you have...".
+BACKWARDS = re.compile(r"\b(?:can|could) you\b|\bare you able to\b|\bable to\b.*\?|"
+                       r"\bwithout (?:any |much |severe )?(?:pain|difficulty|help|trouble)\b", re.I)
+ASKS_ONSET = re.compile(r"\b(?:when|how long|how fast|how quickly|how suddenly)\b.*\b(?:start|began|begin|"
+                        r"come on|came on|onset|develop)", re.I)
+DURATION_GIVEN = re.compile(r"\b\d+\s*(?:minutes?|mins?|hours?|hrs?|days?|weeks?|months?)\b|\b(?:since|yesterday|"
+                            r"last night|this morning|today|for (?:a|an|one|two|three|four|five|six|seven) "
+                            r"(?:day|week|month|hour))", re.I)
+
+
+def clean_questions(questions: list[str], complaint: str = "") -> list[str]:
     kept = []
     for question in questions:
         question = " ".join(question.split())
@@ -309,6 +331,10 @@ def clean_questions(questions: list[str]) -> list[str]:
             continue
         if NOT_A_QUESTION_FOR_PATIENTS.search(question) or ALREADY_ASKED.search(question):
             continue
+        if BACKWARDS.search(question):
+            continue
+        if complaint and ASKS_ONSET.search(question) and DURATION_GIVEN.search(complaint):
+            continue                                  # they already said when it started
         if question.lower() not in (q.lower() for q in kept):
             kept.append(question)
     return kept
@@ -318,12 +344,12 @@ def targeted_questions(state: dict) -> tuple[list[str], list[str], list[str]]:
     """(symptoms, condition names, questions)"""
     symptoms = extract_symptoms(state)
     conditions = match_conditions(symptoms, state.get("risk_factors") or [])
-    reply = call_llm(question_prompt({**state, "symptoms": symptoms}, conditions))
+    reply = checked(call_llm(question_prompt({**state, "symptoms": symptoms}, conditions)))
     questions = []
     try:
         data = json.loads(reply.replace("```json", "").replace("```", "").strip())
         if isinstance(data, list):
-            questions = clean_questions([str(q) for q in data])
+            questions = clean_questions([str(q) for q in data], state["first_message"])
     except (ValueError, AttributeError):
         pass
     if not questions:
@@ -347,8 +373,17 @@ def start(first_message: str, use_rag: bool = True, safety: bool = True, with_me
 
 
 def answer(state: dict, text: str) -> dict:
+    """The next state. If Gemini fails, the state is kept as it was, with the reason in "unavailable",
+    so the patient gets a message saying why and sending the same answer again continues."""
     if state.get("done"):
         return state
+    try:
+        return {**_answer(state, text), "unavailable": None}
+    except LLMUnavailable as error:
+        return {**state, "unavailable": error.cause}
+
+
+def _answer(state: dict, text: str) -> dict:
     text = (text or "").strip()
     step = state.get("step")
     question = state.get("pending_question") or ""
@@ -412,6 +447,8 @@ def _start_targeted(state: dict) -> dict:
         return _triage(state, "emergency")
     try:
         symptoms, conditions, questions = targeted_questions(state)
+    except LLMUnavailable:
+        raise
     except Exception as error:  # never leave the patient waiting: triage what we have
         return _triage({**state, "errors": state["errors"] + [str(error)]}, "question generation failed")
     state = {**state, "symptoms": symptoms, "conditions": conditions, "questions": questions, "q_index": 0}
@@ -428,6 +465,9 @@ def _triage(state: dict, stop_reason: str) -> dict:
     state = {**state, "pending_question": None, "step": "done", "stop_reason": stop_reason,
              "emergency": emergency, "facts": facts(state)}
     state.update(agent.triage_node(state))
+    cause = llm_errors.cause_of(state["result"].meta.get("error"))
+    if cause and not emergency:
+        raise LLMUnavailable(cause)   # no made-up ESI 2: the patient is told why and can retry
     state["result"].meta.update({"interview": "structured", "conditions": state.get("conditions") or [],
                                  "n_questions": len(state.get("turns") or []),
                                  "emergency_findings": emergency_findings(state) if emergency else []})
@@ -437,6 +477,8 @@ def _triage(state: dict, stop_reason: str) -> dict:
 
 def reply_text(state: dict) -> str:
     """The next question for the patient, or the final message (the same as agent.reply_text)."""
+    if state.get("unavailable"):
+        return llm_errors.patient_message(state["unavailable"])
     if state.get("pending_question"):
         return state["pending_question"]
     if state.get("result") is not None:

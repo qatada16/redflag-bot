@@ -7,7 +7,9 @@ next question. Either way the patient only receives the questions and the short 
 The full assessment (ESI level, reasoning, citations, SOAP note) is saved to case_records/ and, if
 DOCTOR_WHATSAPP_NUMBER is set, forwarded to the doctor's WhatsApp.
 
-Commands: "reset" (or "restart", "start over") clears the conversation.
+Commands, in any case and with or without punctuation or the keyword: "reset" (or "restart",
+"start over", "new case"...) clears the conversation and says so. "stop" (or "unsubscribe", "quit"...)
+ends it silently: in the Twilio sandbox "stop" also takes the number out, and Twilio confirms that.
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ import datetime
 import hashlib
 import json
 import logging
+import re
 import threading
 import time
 from collections import OrderedDict
@@ -23,13 +26,15 @@ from pathlib import Path
 
 from src.config.settings import Config
 from src.modules.action_plan.action_plan import LEVELS, level
-from src.modules.red_flag_detection import agent, intake
+from src.modules.red_flag_detection import agent, intake, llm_errors
 from src.modules.whatsapp import gate
 from src.modules.whatsapp.services import send_whatsapp_message
 
 logger = logging.getLogger(__name__)
 
-RESET_WORDS = {"reset", "restart", "start over"}
+RESET_WORDS = {"reset", "restart", "start over", "start again", "begin again", "new case", "new chat",
+               "clear", "clear chat"}
+STOP_WORDS = {"stop", "stopall", "stop all", "unsubscribe", "cancel", "end", "quit", "exit", "leave"}
 GREETINGS = {"hi", "hii", "hello", "hey", "hlo", "salam", "salaam", "assalam o alaikum",
              "assalamualaikum", "aoa", "start", "help"}
 CASE_DIR = Path("case_records")
@@ -43,7 +48,7 @@ WELCOME = (
 FIRST_QUESTION_INTRO = "I will ask a few short questions to see how urgently you need care.\n\n"
 ERROR_REPLY = (
     "Sorry, something went wrong on our side. If this is an emergency, call 1122 now. "
-    "Type 'reset' to start again."
+    "Type 'reset' to start again.\n(Code: BOT-ERROR)"
 )
 RESET_REPLY = "Conversation cleared. Describe the problem in your own words to start again."
 MEDIA_MARKER = "[[media]]"   # a voice note, photo or file with no text (set by poller.py)
@@ -96,6 +101,21 @@ def _seen(message_id: str | None) -> bool:
 
 def _is_greeting(text: str) -> bool:
     return text.lower().strip(" .!?,") in GREETINGS
+
+
+def normalized(text: str) -> str:
+    """Lower case, letters and single spaces only: "RESET!!", "Re-set" and " reset. " all match."""
+    return " ".join(re.sub(r"[^a-z ]+", "", text.lower().replace("-", "")).split())
+
+
+def command(text: str) -> str | None:
+    """ "reset" or "stop" if the message is one of those commands, else None."""
+    words = normalized(text).removesuffix(" please").removeprefix("please ")
+    if words in RESET_WORDS:
+        return "reset"
+    if words in STOP_WORDS:
+        return "stop"
+    return None
 
 
 def case_id_for(sender: str) -> str:
@@ -199,6 +219,13 @@ class ConversationManager:
                 send_whatsapp_message(sender_id, MEDIA_REPLY)
             return
 
+        bare = gate.strip_keyword(text, Config.WHATSAPP_KEYWORD) if Config.WHATSAPP_KEYWORD else None
+        if command(text if bare is None else bare) == "stop":
+            sessions.pop(sender_id, None)
+            finished.pop(sender_id, None)
+            logger.info("Stop received, conversation ended")
+            return
+
         decision = gate.decide(text, session, reply_to_bot, sender_id=sender_id)
         if session is None and _recently_finished(sender_id) and decision.reason != gate.KEYWORD:
             finished.pop(sender_id, None)
@@ -212,7 +239,7 @@ class ConversationManager:
             session = None
         text = decision.text or "hi"
 
-        if text.lower() in RESET_WORDS:
+        if command(text) == "reset":
             sessions.pop(sender_id, None)
             send_whatsapp_message(sender_id, RESET_REPLY)
             return
@@ -245,9 +272,17 @@ class ConversationManager:
 
         # Triage finished: the patient gets only the short message, the doctor gets the rest.
         sessions.pop(sender_id, None)
-        finished[sender_id] = time.time()
         result = state["result"]
-        send_whatsapp_message(sender_id, result.patient_message or ERROR_REPLY)
+        cause = llm_errors.cause_of(result.meta.get("error"))
+        if cause and not (state.get("emergency") or result.escalated):
+            # Gemini failed and no fixed rule decided the level (adaptive interview): no made-up ESI
+            send_whatsapp_message(sender_id, llm_errors.patient_message(cause))
+            return
+        finished[sender_id] = time.time()
+        message = result.patient_message or ERROR_REPLY
+        if cause:
+            message += "\n\n" + llm_errors.emergency_note(cause)
+        send_whatsapp_message(sender_id, message)
 
         case_id = case_id_for(sender_id)
         path = save_case(case_id, state)

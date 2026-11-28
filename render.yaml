@@ -11,6 +11,8 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: 3.12.8
+      - key: PYTHONUNBUFFERED
+        value: "1"
       - key: HOST
         value: 0.0.0.0
       - key: EMBEDDING_BACKEND

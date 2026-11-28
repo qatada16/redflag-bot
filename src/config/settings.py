@@ -51,5 +51,7 @@ class Config:
     # Gemini
     API_KEY = os.getenv("GOOGLE_API_KEY")
     GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+    GEMINI_FALLBACK_MODELS = [m.strip() for m in os.getenv(
+        "GEMINI_FALLBACK_MODELS", "gemini-3.5-flash,gemini-3.5-flash-lite").split(",") if m.strip()]
 
     LOG_FILE = os.getenv("LOG_FILE", "application.log")

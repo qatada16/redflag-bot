@@ -3,7 +3,8 @@
 The bot can share a personal WhatsApp number, so it must stay out of normal chats. When
 WHATSAPP_KEYWORD is set, a message reaches the bot only if:
 
-1. it starts with the keyword ("redflag chest pain", "Red flag", "#redflag"), which opens or
+1. it starts with the keyword in any case or spacing ("redflag chest pain", "REDfLag", "Red flag",
+   "red-flag:", "#RedFlag"), which opens or
    continues a conversation, with the keyword removed from the text; or
 2. the sender has an open conversation and the bot's last message was at most
    FOLLOWUP_WINDOW_MIN minutes ago; or
