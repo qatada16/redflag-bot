@@ -31,7 +31,8 @@ def _get_client():
     """Create the Gemini client on first use, so importing this module needs no API key."""
     global _client
     if _client is None:
-        _client = genai.Client(api_key=GEMINI_API_KEY)
+        _client = genai.Client(api_key=GEMINI_API_KEY, http_options=genai.types.HttpOptions(
+            timeout=Config.GEMINI_TIMEOUT_S * 1000))
     return _client
 
 

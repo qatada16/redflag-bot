@@ -53,5 +53,7 @@ class Config:
     GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
     GEMINI_FALLBACK_MODELS = [m.strip() for m in os.getenv(
         "GEMINI_FALLBACK_MODELS", "gemini-3.5-flash,gemini-3.5-flash-lite").split(",") if m.strip()]
+    # An overloaded model can accept a request and never answer; Google's minimum deadline is 10 s
+    GEMINI_TIMEOUT_S = max(10, int(os.getenv("GEMINI_TIMEOUT_S", "30")))
 
     LOG_FILE = os.getenv("LOG_FILE", "application.log")

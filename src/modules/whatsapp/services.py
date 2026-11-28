@@ -2,6 +2,7 @@ import logging
 import requests
 import json
 from collections import deque
+from twilio.http.http_client import TwilioHttpClient
 from twilio.rest import Client
 from twilio.twiml.messaging_response import MessagingResponse
 from src.config.settings import Config
@@ -16,7 +17,8 @@ def _get_client():
     if not Config.TWILIO_ACCOUNT_SID or not Config.TWILIO_AUTH_TOKEN:
         logger.error("Twilio credentials not found in configuration.")
         return None
-    return Client(Config.TWILIO_ACCOUNT_SID, Config.TWILIO_AUTH_TOKEN)
+    return Client(Config.TWILIO_ACCOUNT_SID, Config.TWILIO_AUTH_TOKEN,
+                  http_client=TwilioHttpClient(timeout=SEND_TIMEOUT_S))
 
 TWILIO_MAX_CHARS = 1600   # Twilio rejects WhatsApp bodies longer than this
 

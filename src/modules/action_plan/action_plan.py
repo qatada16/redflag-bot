@@ -62,7 +62,10 @@ def level(esi: int) -> int:
 def client():
     import google.genai as genai
 
-    return genai.Client(api_key=os.getenv("GOOGLE_API_KEY"))
+    from src.config.settings import Config
+
+    return genai.Client(api_key=os.getenv("GOOGLE_API_KEY"),
+                        http_options=genai.types.HttpOptions(timeout=Config.GEMINI_TIMEOUT_S * 1000))
 
 
 def generate(prompt: str) -> str | None:

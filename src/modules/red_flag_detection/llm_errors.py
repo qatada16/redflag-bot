@@ -67,10 +67,11 @@ def classify(error: Exception) -> str:
         return BAD_KEY
     if code == 404:
         return MODEL_GONE
-    if code in (500, 502, 503, 504) or "UNAVAILABLE" in text or "OVERLOADED" in text:
-        return BUSY
-    if isinstance(error, (ConnectionError, TimeoutError, OSError)) or "CONNECT" in text \
-            or "TIMEOUT" in text or "TIMED OUT" in text:
+    if code in (500, 502, 503, 504) or "UNAVAILABLE" in text or "OVERLOADED" in text \
+            or "DEADLINE" in text or "TIMEOUT" in text or "TIMED OUT" in text \
+            or isinstance(error, TimeoutError):
+        return BUSY   # a model too slow to answer within GEMINI_TIMEOUT_S is as good as overloaded
+    if isinstance(error, (ConnectionError, OSError)) or "CONNECT" in text:
         return NO_CONNECTION
     return UNKNOWN
 

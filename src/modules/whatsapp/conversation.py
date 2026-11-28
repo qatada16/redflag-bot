@@ -77,6 +77,7 @@ def _recently_finished(sender_id: str) -> bool:
 _processed: OrderedDict[str, None] = OrderedDict()   # recent message ids, for de-duplication
 _MAX_PROCESSED = 2000
 _locks: dict[str, threading.Lock] = {}
+LOCK_WAIT_S = 240   # longer than the worst case of every Gemini model timing out
 _locks_guard = threading.Lock()
 
 
@@ -195,13 +196,19 @@ class ConversationManager:
         if not text:
             return
 
-        with _lock_for(sender_id):
-            try:
-                ConversationManager._handle(sender_id, text, profile_name, reply_to_bot)
-            except Exception as e:
-                logger.error(f"Conversation error: {e}", exc_info=True)
-                sessions.pop(sender_id, None)
-                send_whatsapp_message(sender_id, ERROR_REPLY)
+        lock = _lock_for(sender_id)
+        if not lock.acquire(timeout=LOCK_WAIT_S):
+            logger.error("The previous message from this chat is still being handled, giving up")
+            send_whatsapp_message(sender_id, llm_errors.patient_message(llm_errors.BUSY))
+            return
+        try:
+            ConversationManager._handle(sender_id, text, profile_name, reply_to_bot)
+        except Exception as e:
+            logger.error(f"Conversation error: {e}", exc_info=True)
+            sessions.pop(sender_id, None)
+            send_whatsapp_message(sender_id, ERROR_REPLY)
+        finally:
+            lock.release()
 
     @staticmethod
     def _handle(sender_id: str, text: str, profile_name: str, reply_to_bot: bool = False) -> None:
