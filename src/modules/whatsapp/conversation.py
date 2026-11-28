@@ -124,11 +124,24 @@ def format_doctor_note(case_id: str, result) -> str:
     return "\n".join(lines)
 
 
-def save_case(case_id: str, state: dict) -> Path:
-    """Save the whole assessment for the doctor in case_records/ (gitignored). No phone number."""
+def patient_id_of(case_id: str) -> str | None:
+    """The patient part of a WhatsApp case id (a hash of the sender): it groups one patient's cases."""
+    parts = case_id.split("_")
+    return parts[1] if case_id.startswith("WA_") and len(parts) >= 3 else None
+
+
+def save_case(case_id: str, state: dict, patient_id: str | None = None,
+              patient_label: str | None = None) -> Path:
+    """Save the whole assessment for the doctor in case_records/ (gitignored). No phone number.
+
+    patient_id keeps one patient's cases together in the doctors' website (history). WhatsApp cases use
+    a hash of the sender; website cases use the name or ID the person typed, if any.
+    """
     result = state["result"]
     record = {
         "case_id": case_id,
+        "patient_id": patient_id or patient_id_of(case_id),
+        "patient_label": patient_label,
         "timestamp": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
         "esi": result.esi,
         "level": level_name(result.esi),
