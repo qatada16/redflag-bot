@@ -15,6 +15,7 @@ are grouped by a hash of the sender, website patients by the name or ID typed in
 from __future__ import annotations
 
 import datetime
+import hmac
 import html
 import json
 import os
@@ -636,7 +637,30 @@ def patients_tab() -> None:
 
 # ==================== MAIN ====================
 
+def unlocked() -> bool:
+    """True when no WEBSITE_PASSWORD is set (local use) or the visitor typed it in this session.
+
+    The password lives in the host's secrets, never in the code: the published repository is public.
+    """
+    password = os.getenv("WEBSITE_PASSWORD", "")
+    if not password or st.session_state.get("unlocked"):
+        return True
+    st.markdown("<div class='app-header'><h2>🏥 RedFlag Detector</h2>"
+                "<p>Emergency triage with the ESI algorithm and the WHO IITT, grounded in the guidelines</p></div>",
+                unsafe_allow_html=True)
+    with st.form("login"):
+        typed = st.text_input("Password", type="password")
+        if st.form_submit_button("Open"):
+            if hmac.compare_digest(typed.encode("utf-8"), password.encode("utf-8")):
+                st.session_state.unlocked = True
+                st.rerun()
+            st.error("Wrong password.")
+    return False
+
+
 def main() -> None:
+    if not unlocked():
+        return
     st.session_state.setdefault("chat", [])
     st.session_state.setdefault("agent_state", None)
     st.session_state.setdefault("result_case", None)
