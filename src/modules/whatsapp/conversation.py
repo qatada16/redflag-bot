@@ -25,6 +25,7 @@ from collections import OrderedDict
 from pathlib import Path
 
 from src.config.settings import Config
+from src.modules import case_store
 from src.modules.action_plan.action_plan import LEVELS, level
 from src.modules.red_flag_detection import agent, intake, llm_errors
 from src.modules.whatsapp import gate
@@ -182,6 +183,7 @@ def save_case(case_id: str, state: dict, patient_id: str | None = None,
     CASE_DIR.mkdir(exist_ok=True)
     path = CASE_DIR / f"{case_id}.json"
     path.write_text(json.dumps(record, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
+    case_store.save(json.loads(path.read_text(encoding="utf-8")))   # shared copy for the website; never raises
     return path
 
 

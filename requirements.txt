@@ -9,3 +9,4 @@ fastembed>=0.4
 faiss-cpu>=1.8
 numpy>=1.26.4
 pymupdf>=1.26.0
+psycopg[binary]>=3.1
