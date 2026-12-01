@@ -15,6 +15,20 @@ import re
 
 from src.modules.red_flag_detection.case_facts import CaseFacts
 
+# Danger signs made of two parts. Each part is looked for on its own, anywhere in what the patient
+# said, because on WhatsApp the parts often come in different messages: "chest pain" first, then
+# "yes" to "Does the pain spread to your arm?". A single phrase pattern would miss that.
+CHEST_PAIN = r"chest (?:pain|tightness|pressure|discomfort)|pain in (?:my|your|his|her|their|the) chest"
+CARDIAC_FEATURES = (
+    r"\bsweat|clammy|diaphore|radiat|"
+    r"(?:spread|spreads|spreading|going|goes|moving|moves) (?:in)?to (?:my|your|his|her|their|the) "
+    r"(?:left )?(?:arm|jaw|neck|back|shoulder)|left arm|jaw pain|pain in (?:my|your|his|her|their|the) jaw"
+)
+HEADACHE = r"headache"
+WORST_HEADACHE = r"worst headache|thunderclap"
+SUDDEN_ONSET = r"\bsudden|all at once|within seconds|in seconds|like a (?:clap|blow|explosion)"
+SEVERE = r"\bsevere|\bworst\b|terrible|excruciating|unbearable|\b(?:[89]|10) ?(?:/|out of) ?10\b"
+
 NEGATION = re.compile(r"\b(?:no|not|denies|denied|without|never|nor)\b(?:[^\w,.;!?\n]+\w+){0,3}[^\w,.;!?\n]*\Z", re.I)
 
 RED_PATTERNS = {
@@ -59,14 +73,6 @@ ESI_LEVEL_2_PATTERNS = {
     ),
     "Suicidal or homicidal thoughts": r"suicid|kill (?:myself|himself|herself|themselves)|end (?:my|his|her) life",
     "New confusion, lethargy or disorientation": r"altered mental status|\bconfus|disorient|letharg|unusually drowsy",
-    "Chest pain with cardiac features": (
-        r"chest (?:pain|tightness|pressure|discomfort).{0,80}(?:sweat|left arm|\barm\b|\bjaw\b|radiat|spreading)|"
-        r"(?:sweat|left arm|\bjaw\b).{0,80}chest (?:pain|tightness|pressure|discomfort)"
-    ),
-    "Sudden severe (thunderclap) headache": (
-        r"worst headache|thunderclap|sudden(?:ly)?,? (?:very )?(?:severe|bad|terrible) headache|"
-        r"(?:severe|terrible|worst) headache.{0,25}\bsudden"
-    ),
     "Severe pain, 7 out of 10 or more": r"\b(?:[7-9]|10) ?(?:/|out of) ?10\b",
 }
 CHEST_OR_ABDOMINAL_PAIN = (
@@ -121,6 +127,12 @@ def red_criteria(text: str, facts: CaseFacts) -> list[str]:
         found.append("Any two of: " + ", ".join(present))
 
     found += [f"ESI level 2: {name}" for name, pattern in ESI_LEVEL_2_PATTERNS.items() if mentions(pattern, text)]
+
+    if mentions(CHEST_PAIN, text) and mentions(CARDIAC_FEATURES, text):
+        found.append("ESI level 2: Chest pain with cardiac features")
+    if mentions(HEADACHE, text) and (mentions(WORST_HEADACHE, text)
+                                     or (mentions(SUDDEN_ONSET, text) and mentions(SEVERE, text))):
+        found.append("ESI level 2: Sudden severe (thunderclap) headache")
 
     hr = facts.vitals.get("hr")
     if hr is not None and (hr < 50 or hr > 150):

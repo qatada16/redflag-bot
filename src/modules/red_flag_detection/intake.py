@@ -164,11 +164,9 @@ def rule_findings(state: dict) -> list[str]:
     """Everything the patient has reported, as the IITT rules read it."""
     findings = [state["first_message"]] + list(state.get("symptoms") or [])
     for turn in state.get("turns") or []:
-        kind = agent._answer_kind(turn["answer"])
-        if kind == "yes":
-            findings.append(turn["question"].rstrip("? "))
-        elif kind == "other":
-            findings.append(turn["answer"])
+        found = agent.answer_as_finding(turn["question"], turn["answer"])
+        if found:
+            findings.append(found)
     return findings
 
 

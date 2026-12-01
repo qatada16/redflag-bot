@@ -25,6 +25,8 @@ def warm_up():
 
 if __name__ == "__main__":
     threading.Thread(target=warm_up, daemon=True).start()
+    from src.modules.whatsapp.keep_awake import start_in_background as keep_awake
+    keep_awake()
     if Config.WHATSAPP_PROVIDER == "greenapi":
         from src.modules.whatsapp.greenapi import start_in_background as start_greenapi
         start_greenapi()

@@ -22,6 +22,7 @@ Usage:
 
 from __future__ import annotations
 
+import re
 from typing import TypedDict
 
 from langgraph.graph import END, START, StateGraph
@@ -183,6 +184,28 @@ def _answer_kind(text: str) -> str:
     return "no" if word in NO_WORDS else "other"
 
 
+SEVERITY_QUESTION = re.compile(r"0 ?(?:to|-) ?10|zero to ten|\bscale\b|how (?:bad|severe|strong|painful)", re.I)
+
+
+def answer_as_finding(question: str, answer: str) -> str | None:
+    """What one answer tells the rules, or None when it adds nothing.
+
+    - "yes": the question itself is the finding ("Does the pain spread to your arm" is now reported).
+    - "no" / "I don't know": nothing, so the question's words can't count as a symptom.
+    - a bare number to a 0-10 question: "severity 8 out of 10", so the severe-pain rule can see it.
+    - anything else: the answer as written.
+    """
+    kind = _answer_kind(answer)
+    if kind == "yes":
+        return question.rstrip("? ")
+    if kind == "no":
+        return None
+    number = re.fullmatch(r"\s*(\d{1,2})(?:\s*(?:/|out of)\s*10)?\s*[.!]?\s*", answer)
+    if number and int(number.group(1)) <= 10 and SEVERITY_QUESTION.search(question):
+        return f"severity {int(number.group(1))} out of 10"
+    return answer
+
+
 def safety_text_from_state(state: AgentState) -> str:
     """The conversation as the safety rules should read it: only what the patient said.
 
@@ -195,13 +218,7 @@ def safety_text_from_state(state: AgentState) -> str:
     if not turns and not facts_summary(facts):
         return state["first_message"]
 
-    parts = []
-    for turn in turns:
-        kind = _answer_kind(turn["answer"])
-        if kind == "yes":
-            parts.append(turn["question"].rstrip("? "))
-        elif kind == "other":
-            parts.append(turn["answer"])
+    parts = [found for turn in turns if (found := answer_as_finding(turn["question"], turn["answer"]))]
     for finding in facts.get("symptoms", []) + facts.get("red_flags", []):
         if not finding.lower().startswith(("no ", "not ", "denies", "without")):
             parts.append(finding)
