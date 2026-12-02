@@ -23,7 +23,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from src.modules.action_plan.prompts import MEDICAL_TRIAGE_PROMPT, SOAP_PROMPT
-from src.modules.red_flag_detection.safety import check_message
+from src.modules.red_flag_detection.safety import check_message, treatment_advice
 
 load_dotenv()
 
@@ -151,6 +151,8 @@ def draft_soap(case_text: str, result) -> dict:
     prompt = SOAP_PROMPT.format(case_text=case_text, esi=level(result.esi),
                                 rationale=result.rationale, citations=citations)
     note = None if TEMPLATE_ONLY else parse_soap(generate(prompt))
+    if note and treatment_advice(" ".join(str(v) for v in note.values())):
+        note = None                  # the note only describes: advice on treatment or tests is replaced
     note = note or template_soap(case_text, result)
     note["plan"] = soap_plan(result)
     return note

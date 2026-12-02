@@ -45,8 +45,15 @@ _schema_ready = False
 _lock = threading.Lock()
 
 
+SCHEMES = ("postgresql://", "postgres://")
+
+
 def url() -> str:
-    return os.getenv("CASE_DB_URL", "").strip()
+    """CASE_DB_URL, cut to its first connection string: a value pasted twice ("...requirepostgresql://...")
+    is the usual copy-paste slip, and the database rejects it as a whole."""
+    value = os.getenv("CASE_DB_URL", "").strip().strip('"').strip("'")
+    starts = sorted(i for scheme in SCHEMES for i in [value.find(scheme, 1)] if i > 0)
+    return value[:starts[0]] if starts else value
 
 
 def enabled() -> bool:

@@ -29,10 +29,19 @@ WORST_HEADACHE = r"worst headache|thunderclap"
 SUDDEN_ONSET = r"\bsudden|all at once|within seconds|in seconds|like a (?:clap|blow|explosion)"
 SEVERE = r"\bsevere|\bworst\b|terrible|excruciating|unbearable|\b(?:[89]|10) ?(?:/|out of) ?10\b"
 
-NEGATION = re.compile(r"\b(?:no|not|denies|denied|without|never|nor)\b(?:[^\w,.;!?\n]+\w+){0,3}[^\w,.;!?\n]*\Z", re.I)
+# A negation reaches at most three words, and never past "and", "but", "or" or "though": in
+# "no fever and can't breathe" the "no" belongs to the fever only.
+NEGATION = re.compile(
+    r"\b(?:no|not|denies|denied|without|never|nor|neither|none|didn'?t|did not|doesn'?t|does not|don'?t|do not|"
+    r"isn'?t|aren'?t|wasn'?t|weren'?t|haven'?t|hasn'?t|hadn'?t)\b"
+    r"(?:[^\w,.;!?\n]+(?!(?:and|but|or|though|although|however|yet)\b)\w+){0,3}"
+    r"(?:[^\w,.;!?\n]+n?or)?[^\w,.;!?\n]*\Z", re.I)    # "didn't faint or [collapse]" is one negated list
 
 RED_PATTERNS = {
-    "Unresponsive": r"\bunresponsive\b|\bunconscious\b|not (?:responding|waking up)|won'?t wake up",
+    "Unresponsive": (
+        r"\bunresponsive\b|\bunconscious\b|not (?:responding|waking up)|won'?t wake up|"
+        r"\bcollaps(?:ed|e)\b|(?:is|are|was) not moving|\bpassed out\b|\bblacked out\b"
+    ),
     # "is not breathing" is matched from "is", so the "not" is part of the match, not a negation of it
     "Cardiac or respiratory arrest": (
         r"cardiac arrest|respiratory arrest|cardiopulmonary arrest|no pulse|stopped breathing|"
@@ -42,12 +51,19 @@ RED_PATTERNS = {
     "Stridor": r"\bstridor\b|noisy breathing when (?:he |she |they |i )?breathes? in|high[- ]pitched breathing",
     "Respiratory distress": (
         r"respiratory distress|struggling to breathe|can'?t breathe|cannot breathe|gasping|"
-        r"not breathing normally|can'?t catch (?:my|his|her|their) breath|unable to (?:speak|talk) in full sentences"
+        r"not breathing normally|can'?t catch (?:my|his|her|their) breath|unable to (?:speak|talk) in full sentences|"
+        r"(?:difficulty|trouble|hard to|hard time) breathing|short(?:ness)? of breath|breathless|"
+        r"can'?t get (?:any )?(?:air|enough air)|struggling for (?:air|breath)|\bchoking\b|\bchoked\b|"
+        r"throat (?:is )?(?:closing|swelling|swollen)|\banaphyla|"
+        r"(?:swelling|swollen) (?:of|in) (?:the |his |her |my )?(?:tongue|throat|lips|face)|tongue (?:is )?swelling|"
+        r"\bdrown(?:ed|ing)\b"
     ),
     "Central cyanosis": r"\bcyano(?:sis|tic)\b|blue lips|lips (?:are |turning |look )?blue|turning blue",
     "Heavy bleeding": (
         r"heavy bleeding|bleeding heavily|severe bleeding|uncontrolled bleeding|won'?t stop bleeding|"
-        r"soaked (?:in|with) blood|lots of blood|ha?emorrhag"
+        r"soaked (?:in|with) blood|lots of blood|ha?emorrhag|bleeding (?:a lot|badly|profusely)|"
+        r"blood (?:is )?(?:pouring|gushing|spurting)|(?:vomit|vomiting|vomited|coughing up|coughed up|throwing up) blood|"
+        r"blood in (?:my |his |her )?(?:vomit|sputum)|bleeding and (?:it )?won'?t stop|(?:it )?won'?t stop bleeding"
     ),
     "Weak and fast pulse": r"weak(?: and|,)? (?:fast|rapid|racing) pulse",
     "High-risk trauma": (
@@ -57,13 +73,22 @@ RED_PATTERNS = {
     ),
     "Poisoning, ingestion or dangerous chemical exposure": (
         r"poison|overdose|over-dose|took too many (?:pills|tablets)|swallowed (?:pills|bleach|acid|chemical|poison|kerosene)|"
-        r"ingestion of a harmful|chemical exposure"
+        r"(?:drank|drunk|drinking|ate|eaten|swallowed|ingested) (?:some |a lot of )?(?:bleach|acid|kerosene|petrol|pesticide|"
+        r"insecticide|rat poison|phenyl|disinfectant|detergent)|ingestion of a harmful|chemical exposure"
     ),
     "Threatened limb": r"threatened limb|pulseless (?:arm|leg|limb)|(?:arm|leg|limb) (?:is |went )?(?:cold|pale|white) and numb",
     "Snake bite": r"snake ?bite|bitten by a snake|snake bit",
     "ECG with acute ischaemia": r"st[- ]elevation|\bstemi\b|ecg (?:shows|with) (?:acute )?ischa?emia",
     "Violent or aggressive": r"\bviolent\b|\baggressive\b|\bhomicidal\b",
-    "Active convulsions": r"\bseizing\b|\bconvuls|\bfitting\b|having a (?:seizure|fit)|seizure (?:right )?now",
+    "Active convulsions": (
+        r"\bseizing\b|\bconvuls|\bfitting\b|having a (?:seizure|fit)|seizure (?:right )?now|"
+        r"foaming at the mouth|(?:having|had|got) fits\b|\bfits and\b|\bepileptic fit\b"
+    ),
+    "Major burns, drowning or electric shock": (
+        r"burn(?:ed|t)? (?:all over|over (?:his|her|my|the) (?:body|chest|back))|severe burns?|third[- ]degree|"
+        r"burns? (?:on|to) (?:his|her|my|the) (?:face|body|chest)|electric(?:al)? shock|electrocut|"
+        r"pulled out of (?:the )?water"
+    ),
     "Hypoglycaemia": r"hypoglyca?emia|low (?:blood )?sugar|sugar (?:is |was )?(?:very )?low",
 }
 ESI_LEVEL_2_PATTERNS = {
@@ -71,7 +96,16 @@ ESI_LEVEL_2_PATTERNS = {
         r"stroke|facial droop|face (?:is )?drooping|slurred speech|weakness on one side|one[- ]sided weakness|"
         r"sudden numbness"
     ),
-    "Suicidal or homicidal thoughts": r"suicid|kill (?:myself|himself|herself|themselves)|end (?:my|his|her) life",
+    "Suicidal or homicidal thoughts": (
+        r"suicid|kill (?:myself|himself|herself|themselves)|end (?:my|his|her|their) life|"
+        r"want(?:s|ed)? to die|wish(?:es)? (?:i|he|she|they) (?:was|were) dead|don'?t want to (?:live|be alive)|"
+        r"better off dead|end it all|take (?:my|his|her) own life|hurt myself|harm myself|self[- ]harm"
+    ),
+    # an old one ("my aunt had a heart attack last year") is history, not an emergency now
+    "Possible heart attack": (
+        r"(?:heart attack|myocardial infarction|cardiac event)"
+        r"(?!\s+(?:\w+\s+){0,2}(?:last year|years? ago|months? ago|long ago|before|in \d{4}))"
+    ),
     "New confusion, lethargy or disorientation": r"altered mental status|\bconfus|disorient|letharg|unusually drowsy",
     "Severe pain, 7 out of 10 or more": r"\b(?:[7-9]|10) ?(?:/|out of) ?10\b",
 }

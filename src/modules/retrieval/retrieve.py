@@ -31,6 +31,13 @@ FASTEMBED_BATCH_SIZE = 4
 RETRIEVABLE_KINDS = ("criteria", "algorithm")
 EXCLUDED_SECTION_WORDS = ("case",)
 ALWAYS_INCLUDED = "esi_algorithm-004-1"
+# Sections scoring below this cosine similarity are dropped, except the KEEP_AT_LEAST best ones.
+# Chosen on the 14 labelled retrieval checks (notebook 08, section 1): at 0.25 no correct section is
+# lost and 8 unrelated ones are removed; from 0.28 correct sections start to disappear. A plain
+# cut-off without the floor would lose correct sections (they score 0.17 to 0.56, unrelated ones
+# 0.12 to 0.46), so the two best are always kept and Gemini never gets no guideline at all.
+MIN_SIMILARITY = float(os.getenv("RETRIEVAL_MIN_SIMILARITY", "0.25"))
+KEEP_AT_LEAST = 2
 AGE_GROUPS = {
     "adult": ("all", "adult"),
     "child": ("all", "child"),
@@ -135,9 +142,21 @@ def pin(hits: list[tuple[Chunk, float]], index: Index, k: int) -> list[tuple[Chu
     return hits[:k - 1] + [(pinned, 0.0)]
 
 
+def above_threshold(hits: list[tuple[Chunk, float]], min_similarity: float | None,
+                    keep_at_least: int = KEEP_AT_LEAST) -> list[tuple[Chunk, float]]:
+    """Drop weak matches, but always keep the `keep_at_least` best ones. None turns it off."""
+    if min_similarity is None:
+        return hits
+    return [(chunk, score) for i, (chunk, score) in enumerate(hits)
+            if i < keep_at_least or score >= min_similarity]
+
+
 def search(query: str, k: int = 5, age_group: str = "adult", index: Index | None = None,
-           pinned: bool = True) -> list[tuple[Chunk, float]]:
-    """Top-k chunks for the query with their cosine similarity, best first."""
+           pinned: bool = True, min_similarity: float | None = MIN_SIMILARITY) -> list[tuple[Chunk, float]]:
+    """Up to k chunks for the query with their cosine similarity, best first.
+
+    Weak matches (below min_similarity) are dropped except the two best; the resource rule is then
+    added when `pinned`. min_similarity=None gives the plain top k."""
     index = index or default_index()
     allowed = AGE_GROUPS.get(age_group, AGE_GROUPS["all"])
     scores, rows = index.faiss_index.search(embed([query_text(query)]), index.faiss_index.ntotal)
@@ -149,6 +168,7 @@ def search(query: str, k: int = 5, age_group: str = "adult", index: Index | None
             hits.append((chunk, float(score)))
         if len(hits) == k:
             break
+    hits = above_threshold(hits, min_similarity)
     return pin(hits, index, k) if pinned else hits
 
 
